@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <title>Quantum Particle System</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #000;
+            font-family: 'Courier New', Courier, monospace;
+        }
+
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #00ffcc;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 15px;
+            border-radius: 5px;
+            border: 1px solid #00ffcc;
+            text-shadow: 0 0 5px #00ffcc;
+            pointer-events: none;
+        }
+
+        #video {
+            position: absolute;
+            bottom: 10px;
+            right: 10px;
+            width: 150px;
+            transform: scaleX(-1);
+            border: 1px solid #00ffcc;
+            border-radius: 5px;
+            opacity: 0.4;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="ui">
+        <b>[ QUANTUM SYSTEM ACTIVE ]</b><br>
+        1: Heart | 2: Saturn | 3: Flower | 4: Fireworks<br>
+        5: DNA | 6: Torus | 7: Galaxy | 8: Hypercube | 9: Sphere<br>
+        <small>Pinch to Expand | Hand to Rotate</small>
+    </div>
+    <video id="video" autoplay playsinline></video>
+    <canvas id="canvas"></canvas>
+
+    <script src="https://cdn.jsdelivr.net/npm/three@0.150.0/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script id="vertexShader" type="x-shader/x-vertex">
+        varying vec3 vColor;
+        uniform float uTime;
+        uniform float uFocus; 
+        uniform float uShape;
+        uniform float uTransition; // 0.0 to 1.0 for smooth flying
+        attribute vec3 aRandom;
+
+        // Mathematical Shape Functions
+        vec3 getPos(float shapeId, float t, vec3 rand) {
+            if(shapeId == 1.0) { // Heart
+                return vec3(16.0*pow(sin(t),3.0), 13.0*cos(t)-5.0*cos(2.0*t)-2.0*cos(3.0*t)-cos(4.0*t), rand.z*2.0) * 0.3;
+            }
+            if(shapeId == 2.0) { // Saturn
+                if(rand.z > 0.0) return vec3(cos(t)*(6.0+rand.y*2.0), rand.x*0.2, sin(t)*(6.0+rand.y*2.0));
+                return vec3(sin(t)*cos(rand.y*3.14), sin(t)*sin(rand.y*3.14), cos(t)) * 4.0;
+            }
+            if(shapeId == 3.0) { // Flower
+                float r = 4.0 * cos(t * 3.0);
+                return vec3(cos(t)*r, sin(t)*r, sin(uTime + rand.y*5.0));
+            }
+            if(shapeId == 4.0) { // Firework
+                return rand * (2.0 + mod(uTime, 2.0) * 8.0);
+            }
+            if(shapeId == 5.0) { // DNA
+                float y = (rand.y) * 20.0 - 10.0;
+                float side = (rand.z > 0.0) ? 1.0 : -1.0;
+                return vec3(cos(y*0.8 + uTime)*3.0*side, y, sin(y*0.8 + uTime)*3.0*side);
+            }
+            if(shapeId == 6.0) { // Torus
+                float R = 5.0, r = 2.0;
+                return vec3((R+r*cos(rand.y*6.28))*cos(t), (R+r*cos(rand.y*6.28))*sin(t), r*sin(rand.y*6.28));
+            }
+            if(shapeId == 7.0) { // Galaxy
+                float r = t * 2.0;
+                return vec3(cos(t + r)*r, rand.z, sin(t + r)*r);
+            }
+            if(shapeId == 8.0) { // Hypercube
+                vec3 p = sign(rand) * 5.0;
+                if(rand.x > 0.5) p.x = rand.y * 10.0 - 5.0;
+                else if(rand.x > 0.0) p.y = rand.y * 10.0 - 5.0;
+                else p.z = rand.y * 10.0 - 5.0;
+                return p;
+            }
+            return vec3(sin(t)*cos(rand.y*3.14), sin(t)*sin(rand.y*3.14), cos(t)) * 6.0; // Sphere
+        }
+
+        void main() {
+            float t = aRandom.x * 6.28318;
+            vec3 p1 = getPos(uShape, t, aRandom);
+            
+            // Apply hand expansion
+            vec3 pos = p1 * (1.0 + uFocus * 3.0);
+
+            vColor = 0.6 + 0.4 * cos(uTime + aRandom.xyy + vec3(0,2,4));
+            vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+            gl_PointSize = 12.0 * (1.0 / -mvPosition.z);
+            gl_Position = projectionMatrix * mvPosition;
+        }
+    </script>
+
+    <script id="fragmentShader" type="x-shader/x-fragment">
+        varying vec3 vColor;
+        void main() {
+            float d = distance(gl_PointCoord, vec2(0.5));
+            if(d > 0.5) discard;
+            gl_FragColor = vec4(vColor, 1.0 - (d * 2.0));
+        }
+    </script>
+
+    <script>
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('canvas'), antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        camera.position.z = 20;
+
+        // Multi-point Smoothing Logic
+        let targetX = 0, targetY = 0, currentX = 0, currentY = 0;
+        let targetPinch = 0, currentPinch = 0;
+
+        const count = 50000; // INCREASED PARTICLES
+        const geo = new THREE.BufferGeometry();
+        const ran = new Float32Array(count * 3);
+        for (let i = 0; i < count * 3; i++) ran[i] = (Math.random() - 0.5) * 2.0;
+        geo.setAttribute('aRandom', new THREE.BufferAttribute(ran, 3));
+        geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+
+        const material = new THREE.ShaderMaterial({
+            uniforms: { uTime: { value: 0 }, uFocus: { value: 0 }, uShape: { value: 1 } },
+            vertexShader: document.getElementById('vertexShader').textContent,
+            fragmentShader: document.getElementById('fragmentShader').textContent,
+            blending: THREE.AdditiveBlending,
+            transparent: true, depthWrite: false
+        });
+
+        const points = new THREE.Points(geo, material);
+        scene.add(points);
+
+        const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1 });
+
+        hands.onResults((res) => {
+            if (res.multiHandLandmarks.length > 0) {
+                const hand = res.multiHandLandmarks[0];
+                targetY = (hand[8].x - 0.5) * 5;
+                targetX = (hand[8].y - 0.5) * 5;
+                const dist = Math.hypot(hand[8].x - hand[4].x, hand[8].y - hand[4].y);
+                targetPinch = dist < 0.06 ? 1.0 : 0.0;
+            }
+        });
+
+        new Camera(document.getElementById('video'), {
+            onFrame: async () => { await hands.send({ image: document.getElementById('video') }); }
+        }).start();
+
+        window.addEventListener('keydown', (e) => {
+            if (e.key >= 1 && e.key <= 9) material.uniforms.uShape.value = parseFloat(e.key);
+        });
+
+        function animate(t) {
+            // High-Performance Smoothing
+            currentX += (targetX - currentX) * 0.08;
+            currentY += (targetY - currentY) * 0.08;
+            currentPinch += (targetPinch - currentPinch) * 0.1;
+
+            points.rotation.x = currentX;
+            points.rotation.y = currentY;
+            material.uniforms.uFocus.value = currentPinch;
+            material.uniforms.uTime.value = t * 0.001;
+
+            renderer.render(scene, camera);
+            requestAnimationFrame(animate);
+        }
+        animate();
+    </script>
+</body>
+
+</html>
+
+<!-- python -m http.server 8000 -> run in vs turminal -->
+<!-- http://localhost:8000 -> run in chrome -->
